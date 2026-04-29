@@ -9,12 +9,6 @@ venv/
 # Editor
 .vscode/
 
-# Training outputs
-outputs/
-*.pt
-*.pth
-*.png
-
 # Local large/reference docs
 *.pdf
 *.docx

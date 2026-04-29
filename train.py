@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from time import perf_counter
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -18,7 +19,7 @@ from dann_eeg.utils import ensure_dir, save_json, set_seed, summarize_scores
 DEFAULT_DATA_ROOT = r"D:/EGG_dataset/SEED"
 
 # 论文未说明，根据系统核心数调整；Windows建议设0
-NUM_WORKERS = 4
+NUM_WORKERS = 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -80,6 +81,7 @@ def train_one_fold(
     单折训练：以target_subject为目标域，其余14个被试为源域。
     严格按论文设定：不从源域切验证集，用最后一个epoch的模型评估目标域。
     """
+    fold_start = perf_counter()
     split: SplitArrays = load_split_arrays(args.data_root, target_subject)
 
     pin_memory = device.type == "cuda"
@@ -206,10 +208,14 @@ def train_one_fold(
         except Exception as exc:
             print(f"t-SNE skipped for subject {target_subject}: {exc}")
 
+    elapsed_seconds = perf_counter() - fold_start
+    print(f"subject={target_subject} finished in {elapsed_seconds / 60:.2f} min ({elapsed_seconds:.1f} sec)")
+
     return {
         "subject": target_subject,
         "accuracy": final_acc,
         "checkpoint": str(checkpoint_path),
+        "elapsed_seconds": elapsed_seconds,
     }
 
 
