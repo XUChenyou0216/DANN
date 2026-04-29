@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import argparse
-import copy
 import json
 from pathlib import Path
 
+import matplotlib.pyplot as plt
 import numpy as np
 import torch
 from torch import nn
@@ -17,22 +17,24 @@ from dann_eeg.utils import ensure_dir, save_json, set_seed, summarize_scores
 
 DEFAULT_DATA_ROOT = r"D:/EGG_dataset/SEED"
 
+# 论文未说明，根据系统核心数调整；Windows建议设0
+NUM_WORKERS = 4
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Reproduce EEG DANN on SEED")
     parser.add_argument("--data-root", default=DEFAULT_DATA_ROOT, help="Directory containing SEED .mat files")
     parser.add_argument("--output-dir", default="outputs", help="Directory for checkpoints and logs")
-    parser.add_argument("--epochs", type=int, default=200)
-    parser.add_argument("--batch-size", type=int, default=64)
-    parser.add_argument("--lr", type=float, default=0.1)
-    parser.add_argument("--weight-decay", type=float, default=0.0)
-    parser.add_argument("--grl-lambda", type=float, default=1.0)
-    parser.add_argument("--domain-weight", type=float, default=1.0)
+    parser.add_argument("--epochs", type=int, default=200,       help="[论文未说明] 训练轮数")
+    parser.add_argument("--batch-size", type=int, default=64,    help="[论文未说明] batch大小")
+    parser.add_argument("--lr", type=float, default=0.1,         help="[论文明确] 学习率")
+    parser.add_argument("--weight-decay", type=float, default=0.0, help="[论文未说明]")
+    parser.add_argument("--grl-lambda", type=float, default=1.0, help="[论文明确] GRL的lambda，固定为1.0")
+    parser.add_argument("--domain-weight", type=float, default=1.0, help="[论文明确] 域损失权重")
     parser.add_argument("--seed", type=int, default=2022)
     parser.add_argument("--device", default="auto", help="auto, cpu, or cuda")
-    parser.add_argument("--max-subjects", type=int, default=0, help="Limit folds for debugging; 0 means all")
-    parser.add_argument("--val-ratio", type=float, default=0.1, help="Fraction of source samples used for validation")
-    parser.add_argument("--tsne", action="store_true", help="Run t-SNE after each fold and save figures")
+    parser.add_argument("--max-subjects", type=int, default=0,   help="调试用，限制折数；0表示全部15折")
+    parser.add_argument("--tsne", action="store_true",           help="每折结束后生成t-SNE图")
     return parser
 
 
@@ -48,38 +50,24 @@ def make_loader(
     batch_size: int,
     shuffle: bool,
     pin_memory: bool,
+    num_workers: int = NUM_WORKERS,
 ) -> DataLoader:
+    """构建DataLoader。num_workers>0可让CPU预取数据，减少GPU等待。"""
     x_tensor = torch.as_tensor(features, dtype=torch.float32)
     if labels is None:
         dataset = TensorDataset(x_tensor)
     else:
         y_tensor = torch.as_tensor(labels, dtype=torch.long)
         dataset = TensorDataset(x_tensor, y_tensor)
-    return DataLoader(dataset, batch_size=batch_size, shuffle=shuffle, drop_last=True, pin_memory=pin_memory)
-
-
-def split_source_data(
-    source_x: np.ndarray,
-    source_y: np.ndarray,
-    val_ratio: float,
-    seed: int,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    if not 0.0 < val_ratio < 1.0:
-        raise ValueError("val-ratio must be between 0 and 1")
-
-    num_samples = source_x.shape[0]
-    indices = np.arange(num_samples)
-    rng = np.random.default_rng(seed)
-    rng.shuffle(indices)
-
-    val_size = max(1, int(round(num_samples * val_ratio)))
-    train_size = num_samples - val_size
-    if train_size <= 0:
-        raise ValueError("validation split leaves no source training samples")
-
-    train_indices = indices[:train_size]
-    val_indices = indices[train_size:]
-    return source_x[train_indices], source_y[train_indices], source_x[val_indices], source_y[val_indices]
+    return DataLoader(
+        dataset,
+        batch_size=batch_size,
+        shuffle=shuffle,
+        drop_last=True,
+        pin_memory=pin_memory,
+        num_workers=num_workers,
+        persistent_workers=(num_workers > 0),  # 避免每个epoch重新启动worker进程
+    )
 
 
 def train_one_fold(
@@ -88,29 +76,39 @@ def train_one_fold(
     device: torch.device,
     output_dir: Path,
 ) -> dict:
+    """
+    单折训练：以target_subject为目标域，其余14个被试为源域。
+    严格按论文设定：不从源域切验证集，用最后一个epoch的模型评估目标域。
+    """
     split: SplitArrays = load_split_arrays(args.data_root, target_subject)
 
-    source_train_x, source_train_y, source_val_x, source_val_y = split_source_data(
-        split.source_x,
-        split.source_y,
-        args.val_ratio,
-        seed=args.seed + int(target_subject),
-    )
-
     pin_memory = device.type == "cuda"
-    source_loader = make_loader(source_train_x, source_train_y, args.batch_size, shuffle=True, pin_memory=pin_memory)
-    source_val_loader = make_loader(source_val_x, source_val_y, batch_size=512, shuffle=False, pin_memory=pin_memory)
+    # 注意：评估loader用num_workers=0，避免多进程在eval时争抢资源
+    source_loader = make_loader(split.source_x, split.source_y, args.batch_size, shuffle=True, pin_memory=pin_memory)
     target_loader = make_loader(split.target_x, split.target_y, args.batch_size, shuffle=True, pin_memory=pin_memory)
-    target_eval_loader = make_loader(split.target_x, split.target_y, batch_size=512, shuffle=False, pin_memory=pin_memory)
+    target_eval_loader = make_loader(split.target_x, split.target_y, batch_size=512, shuffle=False,
+                                     pin_memory=pin_memory, num_workers=0)
 
     model = EEGDANN().to(device)
     optimizer = torch.optim.SGD(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     class_criterion = nn.CrossEntropyLoss()
     domain_criterion = nn.CrossEntropyLoss()
-    best_val_acc = float("-inf")
-    best_epoch = 0
-    best_checkpoint_path = output_dir / f"subject_{target_subject}_best.pt"
-    best_state_dict: dict[str, torch.Tensor] | None = None
+
+    # 预先创建固定大小的domain_labels，避免每个step重新分配内存
+    # 源域标签=0，目标域标签=1
+    bs = args.batch_size
+    domain_labels_fixed = torch.cat([
+        torch.zeros(bs, dtype=torch.long),
+        torch.ones(bs, dtype=torch.long),
+    ], dim=0).to(device)
+
+    # 记录训练曲线数据
+    history = {
+        "epoch": [],
+        "class_loss": [],
+        "domain_loss": [],
+        "target_acc": [],
+    }
 
     for epoch in range(1, args.epochs + 1):
         model.train()
@@ -121,6 +119,7 @@ def train_one_fold(
         epoch_domain_loss = 0.0
 
         for _ in range(steps):
+            # 循环迭代：短的loader耗尽后从头开始
             try:
                 source_batch = next(source_iter)
             except StopIteration:
@@ -134,25 +133,34 @@ def train_one_fold(
                 target_batch = next(target_iter)
 
             source_x, source_y = source_batch
-            target_x, _ = target_batch
+            target_x = target_batch[0]
 
             source_x = source_x.to(device, non_blocking=True)
             source_y = source_y.to(device, non_blocking=True)
             target_x = target_x.to(device, non_blocking=True)
 
+            # 拼接源域和目标域，一起过特征提取器和域分类器
             batch_inputs = torch.cat([source_x, target_x], dim=0)
-            domain_labels = torch.cat(
-                [
-                    torch.zeros(source_x.size(0), dtype=torch.long, device=device),
-                    torch.ones(target_x.size(0), dtype=torch.long, device=device),
-                ],
-                dim=0,
-            )
+
+            # 如果最后一个batch大小不等于bs（drop_last=True所以通常不会），降级为动态创建
+            actual_src = source_x.size(0)
+            actual_tgt = target_x.size(0)
+            if actual_src == bs and actual_tgt == bs:
+                domain_labels = domain_labels_fixed
+            else:
+                domain_labels = torch.cat([
+                    torch.zeros(actual_src, dtype=torch.long, device=device),
+                    torch.ones(actual_tgt, dtype=torch.long, device=device),
+                ], dim=0)
 
             optimizer.zero_grad(set_to_none=True)
             class_logits, domain_logits, _ = model(batch_inputs, lambda_=args.grl_lambda)
-            class_loss = class_criterion(class_logits[: source_x.size(0)], source_y)
+
+            # 分类损失：仅对源域部分计算（论文明确）
+            class_loss = class_criterion(class_logits[:actual_src], source_y)
+            # 域判别损失：源域+目标域全部样本（论文明确）
             domain_loss = domain_criterion(domain_logits, domain_labels)
+            # 总损失：相加，因为GRL已在backward中对域分类器梯度取反，实现对抗效果
             loss = class_loss + args.domain_weight * domain_loss
 
             loss.backward()
@@ -161,31 +169,24 @@ def train_one_fold(
             epoch_class_loss += class_loss.item()
             epoch_domain_loss += domain_loss.item()
 
-        val_acc = evaluate(model, source_val_loader, device)
-        if val_acc >= best_val_acc:
-            best_val_acc = val_acc
-            best_epoch = epoch
-            best_state_dict = copy.deepcopy(model.state_dict())
-            torch.save(
-                {
-                    "subject": target_subject,
-                    "epoch": epoch,
-                    "model_state_dict": model.state_dict(),
-                    "args": vars(args),
-                    "best_val_acc": best_val_acc,
-                },
-                best_checkpoint_path,
-            )
+        # 每个epoch结束后在目标域上评估（不用于选模型，仅供观察训练曲线）
+        target_acc = evaluate(model, target_eval_loader, device)
+        history["epoch"].append(epoch)
+        history["class_loss"].append(epoch_class_loss / steps)
+        history["domain_loss"].append(epoch_domain_loss / steps)
+        history["target_acc"].append(target_acc)
         print(
             f"subject={target_subject} epoch={epoch:03d} "
-            f"class_loss={epoch_class_loss / steps:.4f} domain_loss={epoch_domain_loss / steps:.4f} "
-            f"val_acc={val_acc:.4f}"
+            f"class_loss={epoch_class_loss / steps:.4f} "
+            f"domain_loss={epoch_domain_loss / steps:.4f} "
+            f"target_acc={target_acc:.4f}"
         )
 
+    # 画并保存训练曲线
+    save_training_curve(history, target_subject, output_dir)
+
+    # 论文设定：用最后一个epoch的模型作为最终结果
     final_acc = evaluate(model, target_eval_loader, device)
-    if best_state_dict is not None:
-        model.load_state_dict(best_state_dict)
-    best_target_acc = evaluate(model, target_eval_loader, device)
     checkpoint_path = output_dir / f"subject_{target_subject}.pt"
     torch.save(
         {
@@ -194,10 +195,6 @@ def train_one_fold(
             "model_state_dict": model.state_dict(),
             "args": vars(args),
             "final_acc": final_acc,
-            "best_val_acc": best_val_acc,
-            "best_target_acc": best_target_acc,
-            "best_epoch": best_epoch,
-            "best_checkpoint": str(best_checkpoint_path),
         },
         checkpoint_path,
     )
@@ -205,21 +202,55 @@ def train_one_fold(
     if args.tsne:
         try:
             from tsne_viz import save_tsne_figure
-
             save_tsne_figure(model, split, device, output_dir / f"tsne_subject_{target_subject}.png")
         except Exception as exc:
             print(f"t-SNE skipped for subject {target_subject}: {exc}")
 
     return {
         "subject": target_subject,
-        "accuracy": best_target_acc,
-        "best_accuracy": best_target_acc,
-        "best_val_accuracy": best_val_acc,
-        "final_accuracy": final_acc,
-        "best_epoch": best_epoch,
-        "checkpoint": str(best_checkpoint_path),
-        "final_checkpoint": str(checkpoint_path),
+        "accuracy": final_acc,
+        "checkpoint": str(checkpoint_path),
     }
+
+
+def save_training_curve(history: dict, target_subject: str, output_dir: Path) -> None:
+    """保存每折的训练曲线图：上方是损失曲线，下方是目标域准确率曲线。"""
+    epochs = history["epoch"]
+
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(10, 8), sharex=True)
+    fig.suptitle(f"Training Curve — Target Subject {target_subject}", fontsize=13)
+
+    # 上图：损失曲线
+    ax1.plot(epochs, history["class_loss"], label="Class Loss", color="#2E86AB")
+    ax1.plot(epochs, history["domain_loss"], label="Domain Loss", color="#E84855", linestyle="--")
+    ax1.set_ylabel("Loss")
+    ax1.legend()
+    ax1.grid(True, alpha=0.3)
+
+    # 下图：目标域准确率
+    ax2.plot(epochs, history["target_acc"], label="Target Acc", color="#3BB273")
+    # 标记最高准确率的位置
+    best_epoch = int(np.argmax(history["target_acc"])) + 1
+    best_acc = max(history["target_acc"])
+    ax2.axvline(x=best_epoch, color="gray", linestyle=":", alpha=0.7)
+    ax2.annotate(
+        f"best={best_acc:.4f}\n@epoch{best_epoch}",
+        xy=(best_epoch, best_acc),
+        xytext=(best_epoch + max(len(epochs) // 20, 1), best_acc - 0.05),
+        fontsize=8,
+        color="gray",
+    )
+    ax2.set_ylabel("Target Accuracy")
+    ax2.set_xlabel("Epoch")
+    ax2.set_ylim(0, 1.05)
+    ax2.legend()
+    ax2.grid(True, alpha=0.3)
+
+    plt.tight_layout()
+    save_path = output_dir / f"curve_subject_{target_subject}.png"
+    plt.savefig(save_path, dpi=150)
+    plt.close(fig)
+    print(f"Curve saved to {save_path}")
 
 
 @torch.no_grad()
@@ -227,9 +258,11 @@ def evaluate(model: EEGDANN, loader: DataLoader, device: torch.device) -> float:
     model.eval()
     correct = 0
     total = 0
-    for batch_inputs, batch_labels in loader:
+    for batch in loader:
+        batch_inputs, batch_labels = batch[0], batch[1]
         batch_inputs = batch_inputs.to(device, non_blocking=True)
         batch_labels = batch_labels.to(device, non_blocking=True)
+        # 评估时lambda_=0.0，GRL不起作用，域分类器梯度不影响特征提取器
         logits, _, _ = model(batch_inputs, lambda_=0.0)
         predictions = logits.argmax(dim=1)
         correct += (predictions == batch_labels).sum().item()
@@ -244,27 +277,27 @@ def main() -> None:
     device = resolve_device(args.device)
     output_dir = ensure_dir(args.output_dir)
 
+    print(f"Device: {device}")
+    if device.type == "cuda":
+        print(f"GPU: {torch.cuda.get_device_name(0)}")
+
     subjects = list(discover_subject_groups(args.data_root).keys())
     if args.max_subjects and args.max_subjects > 0:
         subjects = subjects[: args.max_subjects]
+
+    print(f"Total folds: {len(subjects)}")
 
     fold_results = []
     for subject in subjects:
         print(f"\n=== Fold: target subject {subject} ===")
         fold_results.append(train_one_fold(subject, args, device, output_dir))
 
-    best_accuracies = [result["best_accuracy"] for result in fold_results]
-    final_accuracies = [result["final_accuracy"] for result in fold_results]
-    best_summary = summarize_scores(best_accuracies)
-    final_summary = summarize_scores(final_accuracies)
+    accuracies = [r["accuracy"] for r in fold_results]
+    summary = summarize_scores(accuracies)
     payload = {
         "folds": fold_results,
-        "mean_accuracy": best_summary["mean"],
-        "std_accuracy": best_summary["std"],
-        "mean_best_accuracy": best_summary["mean"],
-        "std_best_accuracy": best_summary["std"],
-        "mean_final_accuracy": final_summary["mean"],
-        "std_final_accuracy": final_summary["std"],
+        "mean_accuracy": summary["mean"],
+        "std_accuracy": summary["std"],
     }
     save_json(output_dir / "results.json", payload)
 
