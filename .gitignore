@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# Virtual environment
+.venv/
+venv/
+
+# Editor
+.vscode/
+
+# Training outputs
+outputs/
+*.pt
+*.pth
+*.png
+
+# Local large/reference docs
+*.pdf
+*.docx
