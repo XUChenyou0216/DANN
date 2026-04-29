@@ -35,6 +35,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, default=2022)
     parser.add_argument("--device", default="auto", help="auto, cpu, or cuda")
     parser.add_argument("--max-subjects", type=int, default=0,   help="调试用，限制折数；0表示全部15折")
+    parser.add_argument("--session", default="all", choices=("all", "1", "2", "3"), help="按session训练：1/2/3；all表示三个session分别训练并分别保存结果")
     parser.add_argument("--tsne", action="store_true",           help="每折结束后生成t-SNE图")
     return parser
 
@@ -73,6 +74,7 @@ def make_loader(
 
 def train_one_fold(
     target_subject: str,
+    session_id: int,
     args: argparse.Namespace,
     device: torch.device,
     output_dir: Path,
@@ -82,7 +84,7 @@ def train_one_fold(
     严格按论文设定：不从源域切验证集，用最后一个epoch的模型评估目标域。
     """
     fold_start = perf_counter()
-    split: SplitArrays = load_split_arrays(args.data_root, target_subject)
+    split: SplitArrays = load_split_arrays(args.data_root, target_subject, session_id=session_id)
 
     pin_memory = device.type == "cuda"
     # 注意：评估loader用num_workers=0，避免多进程在eval时争抢资源
@@ -187,6 +189,10 @@ def train_one_fold(
     # 画并保存训练曲线
     save_training_curve(history, target_subject, output_dir)
 
+    best_idx = int(np.argmax(history["target_acc"]))
+    best_target_epoch = history["epoch"][best_idx]
+    best_target_accuracy = history["target_acc"][best_idx]
+
     # 论文设定：用最后一个epoch的模型作为最终结果
     final_acc = evaluate(model, target_eval_loader, device)
     checkpoint_path = output_dir / f"subject_{target_subject}.pt"
@@ -212,8 +218,13 @@ def train_one_fold(
     print(f"subject={target_subject} finished in {elapsed_seconds / 60:.2f} min ({elapsed_seconds:.1f} sec)")
 
     return {
+        "session": session_id,
         "subject": target_subject,
         "accuracy": final_acc,
+        "final_accuracy": final_acc,
+        "best_target_accuracy": best_target_accuracy,
+        "best_target_epoch": best_target_epoch,
+        "prpl_style_accuracy": best_target_accuracy,
         "checkpoint": str(checkpoint_path),
         "elapsed_seconds": elapsed_seconds,
     }
@@ -287,28 +298,44 @@ def main() -> None:
     if device.type == "cuda":
         print(f"GPU: {torch.cuda.get_device_name(0)}")
 
-    subjects = list(discover_subject_groups(args.data_root).keys())
-    if args.max_subjects and args.max_subjects > 0:
-        subjects = subjects[: args.max_subjects]
+    session_ids = [1, 2, 3] if args.session == "all" else [int(args.session)]
 
-    print(f"Total folds: {len(subjects)}")
+    all_session_payload: dict[str, dict] = {}
+    for session_id in session_ids:
+        session_output_dir = ensure_dir(output_dir / f"session_{session_id}")
+        subjects = list(discover_subject_groups(args.data_root, session_id=session_id).keys())
+        if args.max_subjects and args.max_subjects > 0:
+            subjects = subjects[: args.max_subjects]
 
-    fold_results = []
-    for subject in subjects:
-        print(f"\n=== Fold: target subject {subject} ===")
-        fold_results.append(train_one_fold(subject, args, device, output_dir))
+        print(f"\n=== Session {session_id}: total folds {len(subjects)} ===")
 
-    accuracies = [r["accuracy"] for r in fold_results]
-    summary = summarize_scores(accuracies)
-    payload = {
-        "folds": fold_results,
-        "mean_accuracy": summary["mean"],
-        "std_accuracy": summary["std"],
-    }
-    save_json(output_dir / "results.json", payload)
+        fold_results = []
+        for subject in subjects:
+            print(f"\n=== Session {session_id} Fold: target subject {subject} ===")
+            fold_results.append(train_one_fold(subject, session_id, args, device, session_output_dir))
 
-    print("\n=== Summary ===")
-    print(json.dumps(payload, ensure_ascii=False, indent=2))
+        final_accuracies = [r["final_accuracy"] for r in fold_results]
+        best_target_accuracies = [r["best_target_accuracy"] for r in fold_results]
+        final_summary = summarize_scores(final_accuracies)
+        best_summary = summarize_scores(best_target_accuracies)
+        payload = {
+            "session": session_id,
+            "folds": fold_results,
+            "mean_final_accuracy": final_summary["mean"],
+            "std_final_accuracy": final_summary["std"],
+            "mean_prpl_style_accuracy": best_summary["mean"],
+            "std_prpl_style_accuracy": best_summary["std"],
+        }
+        save_json(output_dir / f"results_session_{session_id}.json", payload)
+        all_session_payload[str(session_id)] = payload
+
+        print(f"\n=== Session {session_id} Summary ===")
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+
+    if len(session_ids) == 1:
+        save_json(output_dir / "results.json", all_session_payload[str(session_ids[0])])
+    else:
+        save_json(output_dir / "results_by_session.json", all_session_payload)
 
 
 if __name__ == "__main__":

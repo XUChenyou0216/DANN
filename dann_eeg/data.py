@@ -26,19 +26,28 @@ class SplitArrays:
     target_y: np.ndarray
 
 
-def discover_subject_groups(data_root: str | Path) -> dict[str, list[Path]]:
+def discover_subject_groups(data_root: str | Path, session_id: int | None = None) -> dict[str, list[Path]]:
     root = resolve_data_root(data_root)
     feature_root = resolve_feature_source_root(root)
+    using_precomputed_features = feature_root.name.lower() == "feature"
 
     groups: dict[str, list[Path]] = defaultdict(list)
     for mat_path in sorted(feature_root.glob("*.mat")):
         if mat_path.name.lower() == "label.mat":
             continue
+
+        if session_id is not None and using_precomputed_features:
+            path_session_id = parse_session_id_from_feature_file(mat_path)
+            if path_session_id != session_id:
+                continue
+
         subject_id = infer_subject_id(mat_path)
         groups[subject_id].append(mat_path)
 
     if not groups:
-        raise FileNotFoundError(f"no .mat files found under: {root}")
+        if session_id is None:
+            raise FileNotFoundError(f"no .mat files found under: {root}")
+        raise FileNotFoundError(f"no .mat files found for session {session_id} under: {root}")
 
     return dict(sorted(groups.items(), key=lambda item: _subject_sort_key(item[0])))
 
@@ -97,15 +106,21 @@ def _load_hdf5_mat(mat_path: Path) -> dict:
     return result
 
 
-def load_split_arrays(data_root: str | Path, target_subject: str) -> SplitArrays:
+def load_split_arrays(data_root: str | Path, target_subject: str, session_id: int | None = None) -> SplitArrays:
     root = resolve_data_root(data_root)
-    groups = discover_subject_groups(root)
+    groups = discover_subject_groups(root, session_id=session_id)
     if target_subject not in groups:
         available = ", ".join(groups.keys())
         raise ValueError(f"target subject {target_subject!r} not found; available: {available}")
 
     feature_root = resolve_feature_source_root(root)
     using_precomputed_features = feature_root.name.lower() == "feature"
+
+    if session_id is not None and not using_precomputed_features:
+        raise ValueError(
+            "session-based split requires precomputed files under feature/ named like sub_<id>_session_<n>.mat"
+        )
+
     label_sequence = None if using_precomputed_features else load_label_sequence(root)
 
     source_features: list[np.ndarray] = []
@@ -190,6 +205,15 @@ def load_precomputed_session(mat_path: Path) -> tuple[np.ndarray, np.ndarray]:
         )
 
     return np.ascontiguousarray(feature_array, dtype=np.float32), np.ascontiguousarray(labels, dtype=np.int64)
+
+
+def parse_session_id_from_feature_file(mat_path: Path) -> int:
+    match = FEATURE_SESSION_RE.match(mat_path.name)
+    if match is None:
+        raise ValueError(
+            f"precomputed session file name does not match 'sub_<id>_session_<n>.mat': {mat_path.name}"
+        )
+    return int(match.group(2))
 
 
 def load_trials_from_mat(mat_path: Path, label_sequence: np.ndarray) -> list[tuple[str, np.ndarray, int]]:

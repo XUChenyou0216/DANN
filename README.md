@@ -44,17 +44,18 @@ Useful flags:
 - `--batch-size 64`
 - `--lr 0.1`
 - `--grl-lambda 1.0`
+- `--session 1` to train only session 1 (or `2` / `3`)
+- `--session all` to run session 1/2/3 separately and save one result file per session
 - `--tsne` to save a t-SNE figure after each fold
 
 ## Output
 
 The training script writes `results.json` and one checkpoint per fold into `outputs/`.
 
-- `accuracy` in each fold is the target-subject accuracy of the checkpoint selected by source-side validation.
-- `best_epoch` records which epoch produced that best accuracy.
-- `best_val_accuracy` records the best source-side validation accuracy.
-- `final_accuracy` records the accuracy of the last epoch.
-- `mean_accuracy` and `std_accuracy` summarize the per-fold selected-checkpoint target accuracies.
+- In per-session mode, checkpoints and curves are saved under `outputs/session_1/`, `outputs/session_2/`, `outputs/session_3/`.
+- Per-session summaries are saved as `results_session_1.json`, `results_session_2.json`, `results_session_3.json`.
+- If `--session all` is used, a merged file `results_by_session.json` is also saved.
+- `accuracy` in each fold is the target-subject accuracy of the final epoch model for that fold.
 
 ## t-SNE
 
