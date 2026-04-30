@@ -26,6 +26,20 @@ class SplitArrays:
     target_y: np.ndarray
 
 
+def standardize_features(
+    features: np.ndarray,
+    eps: float = 1e-6,
+) -> np.ndarray:
+    """Z-score one subject/session feature matrix independently."""
+    mean = features.mean(axis=0, keepdims=True, dtype=np.float64)
+    std = features.std(axis=0, keepdims=True, dtype=np.float64)
+    std = np.where(std < eps, 1.0, std)
+
+    normalized = (features - mean) / std
+    normalized = np.nan_to_num(normalized, nan=0.0, posinf=0.0, neginf=0.0)
+    return np.ascontiguousarray(normalized, dtype=np.float32)
+
+
 def discover_subject_groups(data_root: str | Path, session_id: int | None = None) -> dict[str, list[Path]]:
     root = resolve_data_root(data_root)
     feature_root = resolve_feature_source_root(root)
@@ -106,7 +120,12 @@ def _load_hdf5_mat(mat_path: Path) -> dict:
     return result
 
 
-def load_split_arrays(data_root: str | Path, target_subject: str, session_id: int | None = None) -> SplitArrays:
+def load_split_arrays(
+    data_root: str | Path,
+    target_subject: str,
+    session_id: int | None = None,
+    normalize_subject: bool = False,
+) -> SplitArrays:
     root = resolve_data_root(data_root)
     groups = discover_subject_groups(root, session_id=session_id)
     if target_subject not in groups:
@@ -132,6 +151,8 @@ def load_split_arrays(data_root: str | Path, target_subject: str, session_id: in
         for mat_path in mat_paths:
             if using_precomputed_features:
                 samples, labels = load_precomputed_session(mat_path)
+                if normalize_subject:
+                    samples = standardize_features(samples)
                 if subject_id == target_subject:
                     target_features.append(samples)
                     target_labels.append(labels)

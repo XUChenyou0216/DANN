@@ -1,0 +1,144 @@
+{
+  "session": 1,
+  "folds": [
+    {
+      "session": 1,
+      "subject": "1",
+      "final_accuracy": 0.607421875,
+      "best_target_accuracy": 0.658203125,
+      "best_target_epoch": 47,
+      "checkpoint": "outputs_seediv_test\\session_1\\subject_1_seediv.pt",
+      "elapsed_seconds": 97.5661387
+    },
+    {
+      "session": 1,
+      "subject": "2",
+      "final_accuracy": 0.630859375,
+      "best_target_accuracy": 0.810546875,
+      "best_target_epoch": 47,
+      "checkpoint": "outputs_seediv_test\\session_1\\subject_2_seediv.pt",
+      "elapsed_seconds": 85.883899
+    },
+    {
+      "session": 1,
+      "subject": "3",
+      "final_accuracy": 0.58203125,
+      "best_target_accuracy": 0.705078125,
+      "best_target_epoch": 1,
+      "checkpoint": "outputs_seediv_test\\session_1\\subject_3_seediv.pt",
+      "elapsed_seconds": 84.86064089999999
+    },
+    {
+      "session": 1,
+      "subject": "4",
+      "final_accuracy": 0.23828125,
+      "best_target_accuracy": 0.505859375,
+      "best_target_epoch": 4,
+      "checkpoint": "outputs_seediv_test\\session_1\\subject_4_seediv.pt",
+      "elapsed_seconds": 85.45703959999997
+    },
+    {
+      "session": 1,
+      "subject": "5",
+      "final_accuracy": 0.634765625,
+      "best_target_accuracy": 0.8359375,
+      "best_target_epoch": 162,
+      "checkpoint": "outputs_seediv_test\\session_1\\subject_5_seediv.pt",
+      "elapsed_seconds": 86.0387925
+    },
+    {
+      "session": 1,
+      "subject": "6",
+      "final_accuracy": 0.291015625,
+      "best_target_accuracy": 0.412109375,
+      "best_target_epoch": 7,
+      "checkpoint": "outputs_seediv_test\\session_1\\subject_6_seediv.pt",
+      "elapsed_seconds": 85.78859080000001
+    },
+    {
+      "session": 1,
+      "subject": "7",
+      "final_accuracy": 0.71484375,
+      "best_target_accuracy": 0.85546875,
+      "best_target_epoch": 110,
+      "checkpoint": "outputs_seediv_test\\session_1\\subject_7_seediv.pt",
+      "elapsed_seconds": 85.749999
+    },
+    {
+      "session": 1,
+      "subject": "8",
+      "final_accuracy": 0.484375,
+      "best_target_accuracy": 0.71484375,
+      "best_target_epoch": 3,
+      "checkpoint": "outputs_seediv_test\\session_1\\subject_8_seediv.pt",
+      "elapsed_seconds": 87.52789229999996
+    },
+    {
+      "session": 1,
+      "subject": "9",
+      "final_accuracy": 0.7265625,
+      "best_target_accuracy": 0.953125,
+      "best_target_epoch": 56,
+      "checkpoint": "outputs_seediv_test\\session_1\\subject_9_seediv.pt",
+      "elapsed_seconds": 85.69740339999998
+    },
+    {
+      "session": 1,
+      "subject": "10",
+      "final_accuracy": 0.591796875,
+      "best_target_accuracy": 0.77734375,
+      "best_target_epoch": 1,
+      "checkpoint": "outputs_seediv_test\\session_1\\subject_10_seediv.pt",
+      "elapsed_seconds": 84.9284662
+    },
+    {
+      "session": 1,
+      "subject": "11",
+      "final_accuracy": 0.408203125,
+      "best_target_accuracy": 0.712890625,
+      "best_target_epoch": 1,
+      "checkpoint": "outputs_seediv_test\\session_1\\subject_11_seediv.pt",
+      "elapsed_seconds": 84.82392450000009
+    },
+    {
+      "session": 1,
+      "subject": "12",
+      "final_accuracy": 0.640625,
+      "best_target_accuracy": 0.67578125,
+      "best_target_epoch": 196,
+      "checkpoint": "outputs_seediv_test\\session_1\\subject_12_seediv.pt",
+      "elapsed_seconds": 88.36344830000007
+    },
+    {
+      "session": 1,
+      "subject": "13",
+      "final_accuracy": 0.345703125,
+      "best_target_accuracy": 0.615234375,
+      "best_target_epoch": 2,
+      "checkpoint": "outputs_seediv_test\\session_1\\subject_13_seediv.pt",
+      "elapsed_seconds": 86.17115910000007
+    },
+    {
+      "session": 1,
+      "subject": "14",
+      "final_accuracy": 0.720703125,
+      "best_target_accuracy": 0.869140625,
+      "best_target_epoch": 7,
+      "checkpoint": "outputs_seediv_test\\session_1\\subject_14_seediv.pt",
+      "elapsed_seconds": 87.01053209999986
+    },
+    {
+      "session": 1,
+      "subject": "15",
+      "final_accuracy": 0.57421875,
+      "best_target_accuracy": 0.708984375,
+      "best_target_epoch": 177,
+      "checkpoint": "outputs_seediv_test\\session_1\\subject_15_seediv.pt",
+      "elapsed_seconds": 84.99576030000003
+    }
+  ],
+  "mean_final_accuracy": 0.54609375,
+  "std_final_accuracy": 0.15193052932899134,
+  "mean_prpl_style_accuracy": 0.720703125,
+  "std_prpl_style_accuracy": 0.13606054357133476
+}

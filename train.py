@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from time import perf_counter
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from dann_eeg.model import EEGDANN
 from dann_eeg.utils import ensure_dir, save_json, set_seed, summarize_scores
 
 
-DEFAULT_DATA_ROOT = r"D:/EGG_dataset/SEED"
+DEFAULT_DATA_ROOT = r"D:/EGG_dataset/SEED/feature_seed"
 
 # 论文未说明，根据系统核心数调整；Windows建议设0
 NUM_WORKERS = 0
@@ -33,10 +34,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--grl-lambda", type=float, default=1.0, help="[论文明确] GRL的lambda，固定为1.0")
     parser.add_argument("--domain-weight", type=float, default=1.0, help="[论文明确] 域损失权重")
     parser.add_argument("--seed", type=int, default=2022)
+    parser.add_argument(
+        "--deterministic",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="是否启用强可复现模式（会略微降低速度）",
+    )
     parser.add_argument("--device", default="auto", help="auto, cpu, or cuda")
     parser.add_argument("--max-subjects", type=int, default=0,   help="调试用，限制折数；0表示全部15折")
     parser.add_argument("--session", default="all", choices=("all", "1", "2", "3"), help="按session训练：1/2/3；all表示三个session分别训练并分别保存结果")
     parser.add_argument("--tsne", action="store_true",           help="每折结束后生成t-SNE图")
+    parser.add_argument("--norm", default="none", choices=("none", "subject"), help="Feature normalization mode")
     return parser
 
 
@@ -53,6 +61,7 @@ def make_loader(
     shuffle: bool,
     pin_memory: bool,
     num_workers: int = NUM_WORKERS,
+    generator: torch.Generator | None = None,
 ) -> DataLoader:
     """构建DataLoader。num_workers>0可让CPU预取数据，减少GPU等待。"""
     x_tensor = torch.as_tensor(features, dtype=torch.float32)
@@ -69,7 +78,27 @@ def make_loader(
         pin_memory=pin_memory,
         num_workers=num_workers,
         persistent_workers=(num_workers > 0),  # 避免每个epoch重新启动worker进程
+        generator=generator,
     )
+
+
+def _subject_seed(subject_id: str) -> int:
+    if subject_id.isdigit():
+        return int(subject_id)
+    return sum(ord(ch) for ch in subject_id)
+
+
+def configure_determinism(enabled: bool) -> None:
+    if enabled:
+        os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+        if torch.cuda.is_available():
+            torch.backends.cuda.matmul.allow_tf32 = False
+            torch.backends.cudnn.allow_tf32 = False
+        torch.use_deterministic_algorithms(True, warn_only=True)
+    else:
+        torch.use_deterministic_algorithms(False)
 
 
 def train_one_fold(
@@ -84,14 +113,38 @@ def train_one_fold(
     严格按论文设定：不从源域切验证集，用最后一个epoch的模型评估目标域。
     """
     fold_start = perf_counter()
-    split: SplitArrays = load_split_arrays(args.data_root, target_subject, session_id=session_id)
+    split: SplitArrays = load_split_arrays(
+        args.data_root,
+        target_subject,
+        session_id=session_id,
+        normalize_subject=(args.norm == "subject"),
+    )
 
     pin_memory = device.type == "cuda"
+    fold_seed_base = args.seed * 1000 + session_id * 100 + _subject_seed(target_subject)
+    source_gen = torch.Generator().manual_seed(fold_seed_base + 1)
+    target_gen = torch.Generator().manual_seed(fold_seed_base + 2)
+    eval_gen = torch.Generator().manual_seed(fold_seed_base + 3)
+
     # 注意：评估loader用num_workers=0，避免多进程在eval时争抢资源
-    source_loader = make_loader(split.source_x, split.source_y, args.batch_size, shuffle=True, pin_memory=pin_memory)
-    target_loader = make_loader(split.target_x, split.target_y, args.batch_size, shuffle=True, pin_memory=pin_memory)
+    source_loader = make_loader(
+        split.source_x,
+        split.source_y,
+        args.batch_size,
+        shuffle=True,
+        pin_memory=pin_memory,
+        generator=source_gen,
+    )
+    target_loader = make_loader(
+        split.target_x,
+        split.target_y,
+        args.batch_size,
+        shuffle=True,
+        pin_memory=pin_memory,
+        generator=target_gen,
+    )
     target_eval_loader = make_loader(split.target_x, split.target_y, batch_size=512, shuffle=False,
-                                     pin_memory=pin_memory, num_workers=0)
+                                     pin_memory=pin_memory, num_workers=0, generator=eval_gen)
 
     model = EEGDANN().to(device)
     optimizer = torch.optim.SGD(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
@@ -203,6 +256,10 @@ def train_one_fold(
             "model_state_dict": model.state_dict(),
             "args": vars(args),
             "final_acc": final_acc,
+            "normalization": {
+                "method": args.norm,
+                "stats_domain": "subject" if args.norm == "subject" else "none",
+            },
         },
         checkpoint_path,
     )
@@ -291,6 +348,7 @@ def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
     set_seed(args.seed)
+    configure_determinism(args.deterministic)
     device = resolve_device(args.device)
     output_dir = ensure_dir(args.output_dir)
 
